@@ -828,7 +828,7 @@
             // Create helper function to render table rows
             const getTableRows = (stringsToDisplay) => {
                 let html = '';
-                stringsToDisplay.forEach((s, displayIdx) => {
+                stringsToDisplay.forEach(s => {
                     const knotRatio = s.knotsMade / numRows;
                     const totalLength = stringLength(extras, braceletLen, knotRatio);
                     const displayTotalLength = useInches ? totalLength * CM_TO_INCHES : totalLength;
@@ -836,16 +836,13 @@
                     // Use actual color for display
                     const colorHex = s.actualColor;
 
-                    // For pattern order, show original position + 1; for grouped, show the display index
-                    const stringNum = viewMode === 'pattern' ? s.position + 1 : displayIdx + 1;
-
                     // Create a unique ID for this string
                     const uniqueStringId = `${s.colorId}-${s.position}`;
 
                     html += `
                         <tr>
                             <td class="checkbox-cell"><input type="checkbox" class="stringCheckbox" data-string-unique-id="${uniqueStringId}" ${selectedStringIds.has(uniqueStringId) ? 'checked' : ''}></td>
-                            <td>${stringNum}</td>
+                            <td>${s.position + 1}</td>
                             <td><span class="color-swatch" style="background-color: ${colorHex};"></span> ${s.colorId.toUpperCase()}</td>
                             <td>${+s.knotsMade.toFixed(1)} knots</td>
                             <td>${(knotRatio * 100).toFixed(1)}%</td>
