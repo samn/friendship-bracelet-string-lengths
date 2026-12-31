@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "preview": "wrangler deploy --dry-run"
+    "preview": "wrangler deploy --dry-run",
+    "test": "node --test"
   },
   "keywords": [
     "bracelet",

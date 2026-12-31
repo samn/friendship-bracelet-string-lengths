@@ -8,7 +8,8 @@ This tool analyzes SVG pattern files from BraceletBook.com and calculates the es
 - Start length (loop/buckle)
 - End length (ties)
 - Safety buffer
-- Number of knots made in the pattern
+- Knotted length of the bracelet
+- Number of knots each string makes
 
 ## Architecture
 
@@ -73,14 +74,17 @@ npm run preview
 
 The calculator uses the following formula:
 ```
-String Length = Base Length + (Number of Knots / Total Rows) × Bracelet Length
+String Length = Base Length + (Knots per Repeat / Total Rows) × Knotted Length × 100/14
 ```
 
 Where:
-- **Base Length** = Start Length + End Length + Safety Buffer
-- **Number of Knots** = Total knots made with that color string
+- **Base Length** = Start Length + End Length + Safety Buffer + √2 × Knotted Length (strings cross the bracelet at about 45°)
+- **Knots per Repeat** = Knots made with that string in one pattern repeat. A string that ends in a different column than it started in is averaged over all the columns it moves through
 - **Total Rows** = Number of rows in the pattern
-- **Bracelet Length** = Desired total circumference of the finished bracelet
+- **Knotted Length** = Length of the knotted part of the bracelet, without the loop and ties
+- **100/14** = Measured in the tutorial: a string that knots in every row of a 14cm bracelet uses 100cm of extra string
+
+`npm test` checks this against the tutorial's worked example.
 
 ## Project Structure
 
@@ -91,6 +95,8 @@ friendship-bracelet-string-lengths/
 ├── wrangler.jsonc       # Cloudflare Workers configuration
 ├── src/
 │   └── index.js         # Worker script (handles routing and proxy)
+├── test/
+│   └── lengths.test.js  # Checks the calculation against the tutorial
 ├── .gitignore          # Git ignore rules
 └── README.md           # This file
 ```
