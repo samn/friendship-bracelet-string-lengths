@@ -310,8 +310,8 @@
         </div>
 
         <div class="input-group">
-            <label for="braceletLength">Total Desired Bracelet Length <span class="parameter-unit">(cm)</span></label>
-            <input type="number" id="braceletLength" value="50">
+            <label for="braceletLength">Knotted Length (without loop and ties) <span class="parameter-unit">(cm)</span></label>
+            <input type="number" id="braceletLength" value="14">
         </div>
 
         <button id="calculateBtn">Calculate Lengths</button>
@@ -415,6 +415,8 @@
         // Unit toggle event listener
         document.querySelectorAll('.toggle-unit-btn').forEach(button => {
             button.addEventListener('click', () => {
+                // Converting again to the unit already shown would shrink or grow every parameter
+                if (useInches === (button.dataset.unit === 'inches')) return;
                 document.querySelectorAll('.toggle-unit-btn').forEach(btn => btn.classList.remove('active'));
                 button.classList.add('active');
                 useInches = button.dataset.unit === 'inches';
@@ -597,6 +599,7 @@
             // Reset UI
             statusEl.textContent = 'Fetching SVG file...';
             resultsEl.innerHTML = '';
+            lastCalculationData = null; // Otherwise a failed fetch leaves the previous pattern's lengths to be redrawn
             calculateBtn.disabled = true;
 
             try {
@@ -664,6 +667,53 @@
             }
         });
 
+        /**
+         * Average number of knots each string makes per pattern repeat, by starting column.
+         * knots: [{ left: column of the knot's left string, type: 'kf' | 'kb' | 'kfb' | 'kbf' }], top row first
+         */
+        function countKnots(numStrings, knots) {
+            const columns = Array.from({ length: numStrings }, (_, i) => i); // columns[c] = string now in column c
+            const made = new Array(numStrings).fill(0);
+
+            knots.forEach(({ left, type }) => {
+                if (!['kf', 'kb', 'kfb', 'kbf'].includes(type) || !(left >= 0 && left + 1 < numStrings)) {
+                    throw new Error(`Unsupported knot "${type}". Only BraceletBook normal patterns can be calculated`);
+                }
+
+                // The arrow, not the color, says who makes the knot: both strings can share a color.
+                // All four types are one knot (two half hitches) made by a single string.
+                made[columns[type.startsWith('kf') ? left : left + 1]] += 1;
+
+                // kf and kb swap the strings, kfb and kbf return them to their own side
+                if (type === 'kf' || type === 'kb') {
+                    [columns[left], columns[left + 1]] = [columns[left + 1], columns[left]];
+                }
+            });
+
+            // A string that ends in another column takes over that column's knots in the next repeat,
+            // so average over every column it visits before returning to its own.
+            // shortcut: assumes the bracelet has enough repeats to even out, needs a rows-per-cm input otherwise
+            const endColumn = [];
+            columns.forEach((string, column) => { endColumn[string] = column; });
+            return made.map((_, start) => {
+                let total = 0, repeats = 0, column = start;
+                do {
+                    total += made[column];
+                    repeats++;
+                    column = endColumn[column];
+                } while (column !== start);
+                return total / repeats;
+            });
+        }
+
+        /**
+         * String length from halokiwi's tutorial (see README): the diagonal path plus the string used up by knots.
+         * 100/14 is measured: a string knotting in every row used 100cm extra on a 14cm bracelet.
+         */
+        function stringLength(extras, braceletLen, knotRatio) {
+            return extras + Math.SQRT2 * braceletLen + knotRatio * braceletLen * 100 / 14;
+        }
+
         function calculateLengths(svgDoc) {
             // 1. Get initial string colors from <g class="s"> elements
             const stringElements = svgDoc.querySelectorAll('g.s');
@@ -684,7 +734,7 @@
                 let actualColor = null;
                 const style = pathEl.getAttribute('style');
                 if (style) {
-                    const strokeMatch = style.match(/stroke:\s*(#[0-9a-f]{6,8}|[a-z]+)/i);
+                    const strokeMatch = style.match(/stroke:\s*(#[0-9a-f]{3,8}|[a-z]+)/i);
                     if (strokeMatch) {
                         actualColor = strokeMatch[1];
                     }
@@ -701,7 +751,7 @@
                     const styleElements = svgDoc.querySelectorAll('style');
                     for (let styleEl of styleElements) {
                         // Match CSS rules like ".s1-a{stroke:#1b2d75}" or ".s1-a { stroke: #1b2d75 }"
-                        const match = styleEl.textContent.match(new RegExp(`\\.${colorStyleId.replace(/[-]/g, '\\-')}\\s*\\{[^}]*stroke:\\s*(#[0-9a-f]{6,8})[^}]*\\}`, 'i'));
+                        const match = styleEl.textContent.match(new RegExp(`\\.${colorStyleId.replace(/[-]/g, '\\-')}\\s*\\{[^}]*stroke:\\s*(#[0-9a-f]{3,8})[^}]*\\}`, 'i'));
                         if (match) {
                             actualColor = match[1];
                             break;
@@ -725,73 +775,17 @@
                 throw new Error("Could not determine number of rows in pattern.");
             }
 
-            // This array tracks the current positions of strings as we process knots
-            let stringPositions = strings.map((s, i) => ({ ...s }));
+            // 2. Read the knots, top row first
+            const knots = Array.from(svgDoc.querySelectorAll('g.k'))
+                .filter(knot => knot.querySelector('use')) // No arrow means the pattern deliberately leaves this knot out
+                .map(knot => ({
+                    // Strings start at x=44 and are 38 units apart, knots sit midway between two strings
+                    left: Math.round((parseFloat(knot.querySelector('ellipse').getAttribute('cx')) - 63) / 38),
+                    type: knot.querySelector('use').getAttribute('xlink:href').replace('#', '')
+                }));
 
-            // 2. Process all knots to track string movements and count knots made
-            const knots = svgDoc.querySelectorAll('g.k');
-            knots.forEach(knot => {
-                const ellipse = knot.querySelector('ellipse');
-                if (!ellipse) return;
-
-                // Get knot position
-                const cx = parseFloat(ellipse.getAttribute('cx'));
-                const cy = parseFloat(ellipse.getAttribute('cy'));
-                
-                // Get knot color (which string is making the knot)
-                const ellipseClasses = Array.from(ellipse.classList);
-                const knotColorClass = ellipseClasses.find(c => c.startsWith('kk-'));
-                if (!knotColorClass) return;
-                
-                const knotColorId = knotColorClass.split('-')[1];
-                
-                // Get knot type
-                const useEl = knot.querySelector('use');
-                if (!useEl) return;
-                
-                const knotType = useEl.getAttribute('xlink:href').replace('#', '');
-                
-                // Determine which strings are involved based on cx position
-                // Strings start at x=44 and are 38 units apart
-                // Knots are positioned between strings
-                const leftStringIndex = Math.round((cx - 63) / 38);
-                const rightStringIndex = leftStringIndex + 1;
-                
-                if (leftStringIndex < 0 || rightStringIndex >= stringPositions.length) return;
-
-                const leftString = stringPositions[leftStringIndex];
-                const rightString = stringPositions[rightStringIndex];
-
-                // Determine which string is making the knot (active string)
-                let activeString;
-                if (leftString.colorId === knotColorId) {
-                    activeString = leftString;
-                } else if (rightString.colorId === knotColorId) {
-                    activeString = rightString;
-                } else {
-                    // Fallback: determine by knot type
-                    if (knotType === 'kf' || knotType === 'kfb') {
-                        activeString = leftString;
-                    } else {
-                        activeString = rightString;
-                    }
-                }
-
-                // Count the knot for the active string
-                // Double knots (kfb, kbf) count as 2, single knots (kf, kb) count as 1
-                const knotCount = (knotType === 'kfb' || knotType === 'kbf') ? 2 : 1;
-                
-                // Find the original string in our strings array and increment its count
-                const originalString = strings.find(s => s.colorId === activeString.colorId && s.position === activeString.position);
-                if (originalString) {
-                    originalString.knotsMade += knotCount;
-                }
-
-                // Swap string positions if it's a regular knot (not a double knot on the same side)
-                if (knotType === 'kf' || knotType === 'kb') {
-                    stringPositions[leftStringIndex] = rightString;
-                    stringPositions[rightStringIndex] = leftString;
-                }
+            countKnots(strings.length, knots).forEach((knotsMade, i) => {
+                strings[i].knotsMade = knotsMade;
             });
 
             return { strings, numRows };
@@ -812,7 +806,8 @@
             }
             // else: values are already in cm
             
-            const baseLength = startLen + endLen + bufferLen;
+            const extras = startLen + endLen + bufferLen;
+            const baseLength = stringLength(extras, braceletLen, 0);
 
             // Convert to display unit if needed
             const displayStartLen = useInches ? startLen * CM_TO_INCHES : startLen;
@@ -833,20 +828,13 @@
             // Create helper function to render table rows
             const getTableRows = (stringsToDisplay) => {
                 let html = '';
-                stringsToDisplay.forEach((s, displayIdx) => {
-                    // Formula: length = base + (knots_made / rows) × bracelet_length
-                    // This ensures strings wrap around the bracelet properly
-                    // When knots_made = 0, the string gets base + 0 = base (correct for unwrapped strings)
-                    // When knots_made > 0, add extra length proportional to how much the string "travels" making knots
-                    const knotRatio = numRows > 0 ? s.knotsMade / numRows : 0;
-                    const totalLength = baseLength + (knotRatio * braceletLen);
+                stringsToDisplay.forEach(s => {
+                    const knotRatio = s.knotsMade / numRows;
+                    const totalLength = stringLength(extras, braceletLen, knotRatio);
                     const displayTotalLength = useInches ? totalLength * CM_TO_INCHES : totalLength;
 
                     // Use actual color for display
                     const colorHex = s.actualColor;
-
-                    // For pattern order, show original position + 1; for grouped, show the display index
-                    const stringNum = viewMode === 'pattern' ? s.position + 1 : displayIdx + 1;
 
                     // Create a unique ID for this string
                     const uniqueStringId = `${s.colorId}-${s.position}`;
@@ -854,9 +842,9 @@
                     html += `
                         <tr>
                             <td class="checkbox-cell"><input type="checkbox" class="stringCheckbox" data-string-unique-id="${uniqueStringId}" ${selectedStringIds.has(uniqueStringId) ? 'checked' : ''}></td>
-                            <td>${stringNum}</td>
+                            <td>${s.position + 1}</td>
                             <td><span class="color-swatch" style="background-color: ${colorHex};"></span> ${s.colorId.toUpperCase()}</td>
-                            <td>${s.knotsMade} knots</td>
+                            <td>${+s.knotsMade.toFixed(1)} knots</td>
                             <td>${(knotRatio * 100).toFixed(1)}%</td>
                             <td>${formatInches(displayBaseLength * lengthMultiplier, useInches)} ${unitSymbol}</td>
                             <td><strong>${formatInches(displayTotalLength * lengthMultiplier, useInches)} ${unitSymbol}</strong></td>
@@ -904,7 +892,7 @@
                         <th><input type="checkbox" id="selectAllCheckboxes"></th>
                         <th>String #</th>
                         <th>Color</th>
-                        <th>Knots Made</th>
+                        <th>Knots per Repeat</th>
                         <th>Percentage</th>
                         <th>Base Length</th>
                         <th><strong>Total Length</strong></th>
@@ -913,8 +901,8 @@
                 </table>`;
 
             tableHTML += `<p style="margin-top: 15px; font-size: 14px; color: #666;">
-                <strong>Note:</strong> Formula used: Length = Base (${formatInches(displayBaseLength, useInches)}${unitSymbol}) + (Knots Made / Total Rows) × Bracelet Length (${formatInches(useInches ? braceletLen * CM_TO_INCHES : braceletLen, useInches)}${unitSymbol})<br>
-                Base = Start (${formatInches(displayStartLen, useInches)}${unitSymbol}) + End (${formatInches(displayEndLen, useInches)}${unitSymbol}) + Buffer (${formatInches(displayBufferLen, useInches)}${unitSymbol})
+                <strong>Note:</strong> Formula used: Length = Base (${formatInches(displayBaseLength, useInches)}${unitSymbol}) + (Knots per Repeat / Total Rows) × Knotted Length (${formatInches(useInches ? braceletLen * CM_TO_INCHES : braceletLen, useInches)}${unitSymbol}) × 100/14<br>
+                Base = Start (${formatInches(displayStartLen, useInches)}${unitSymbol}) + End (${formatInches(displayEndLen, useInches)}${unitSymbol}) + Buffer (${formatInches(displayBufferLen, useInches)}${unitSymbol}) + √2 × Knotted Length
             </p>`;
             
             resultsEl.innerHTML = tableHTML;
